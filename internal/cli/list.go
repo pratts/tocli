@@ -52,6 +52,10 @@ type listEntry struct {
 	// store.TorrentConfig.PortEphemeral.
 	PortEphemeral bool   `json:"port_ephemeral,omitempty"`
 	Error         string `json:"error,omitempty"`
+	// CrashReason and LogPath are set only for crashed torrents. CrashReason
+	// stays empty if the process died without logging anything.
+	CrashReason string `json:"crash_reason,omitempty"`
+	LogPath     string `json:"log_path,omitempty"`
 }
 
 func loadListEntries() ([]listEntry, error) {
@@ -76,6 +80,10 @@ func loadListEntries() ([]listEntry, error) {
 			e.DownloadRateBps = st.DownloadRateBps
 			e.ActivePeers = st.ActivePeers
 			e.TotalPeers = st.TotalPeers
+		}
+		if tc.Status == store.StatusCrashed {
+			e.CrashReason = store.LastError(id)
+			e.LogPath, _ = store.LogPath(id)
 		}
 		entries = append(entries, e)
 	}
@@ -130,7 +138,22 @@ func runListTable(cmd *cobra.Command) error {
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", e.ID, e.Name, status, percent, rate, peers)
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	// On stderr, after the table, so scripts parsing the table see the same
+	// columns as before.
+	for _, e := range entries {
+		if e.LogPath == "" {
+			continue
+		}
+		reason := e.CrashReason
+		if reason == "" {
+			reason = "no error logged"
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s crashed: %s\n  log: %s\n", e.ID, reason, e.LogPath)
+	}
+	return nil
 }
 
 // runListTUI opens the live dashboard: tocli list's default when
