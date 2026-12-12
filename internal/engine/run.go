@@ -15,7 +15,6 @@ import (
 
 	"github.com/pratts/tocli/internal/config"
 	"github.com/pratts/tocli/internal/portpool"
-	"github.com/pratts/tocli/internal/process"
 	"github.com/pratts/tocli/internal/store"
 )
 
@@ -54,7 +53,7 @@ func Run(id string) error {
 	if err != nil {
 		return fmt.Errorf("resolve lock path: %w", err)
 	}
-	release, err := process.AcquireLock(lockPath)
+	release, err := portpool.LockTorrent(lockPath)
 	if err != nil {
 		if recordErr := recordLockFailure(id, err); recordErr != nil {
 			log.Printf("record lock failure: %v", recordErr)
@@ -208,6 +207,9 @@ func Run(id string) error {
 			if err := store.SaveTorrentConfig(tc); err != nil {
 				return fmt.Errorf("record completed status: %w", err)
 			}
+			// Closed before the lock is released: once it is, the port claim
+			// counts as free, so the port must no longer be bound.
+			closeClientWithTimeout(client, shutdownCloseTimeout)
 			// Released here, not via the deferred release() below: callers
 			// reading config.json and the lock state should never see the
 			// two disagree about whether this torrent is still running.

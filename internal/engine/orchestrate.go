@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"syscall"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/anacrolix/torrent/metainfo"
 
 	"github.com/pratts/tocli/internal/config"
+	"github.com/pratts/tocli/internal/portpool"
 	"github.com/pratts/tocli/internal/process"
 	"github.com/pratts/tocli/internal/store"
 )
@@ -307,6 +309,7 @@ func RemoveTorrent(id string, withData bool) (RemoveOutcome, error) {
 			return RemoveOutcome{}, fmt.Errorf("stop torrent %s: %w", id, err)
 		}
 	}
+	releasePort(id)
 
 	var outcome RemoveOutcome
 	if withData {
@@ -360,7 +363,7 @@ func removeWithUnreadableConfig(id string) (RemoveOutcome, error) {
 	if err != nil {
 		return outcome, err
 	}
-	release, err := process.AcquireLock(lockPath)
+	release, err := portpool.LockTorrent(lockPath)
 	if err != nil {
 		if errors.Is(err, process.ErrLockHeld) {
 			return outcome, fmt.Errorf("torrent %s still appears to be running; cannot determine its PID from the corrupt config to stop it -- you may need to find and kill the process manually", id)
@@ -370,6 +373,7 @@ func removeWithUnreadableConfig(id string) (RemoveOutcome, error) {
 	if err := release(); err != nil {
 		return outcome, fmt.Errorf("release lock for torrent %s: %w", id, err)
 	}
+	releasePort(id)
 
 	dir, err := store.TorrentDir(id)
 	if err != nil {
@@ -379,6 +383,15 @@ func removeWithUnreadableConfig(id string) (RemoveOutcome, error) {
 		return outcome, fmt.Errorf("remove torrent directory: %w", err)
 	}
 	return outcome, nil
+}
+
+// releasePort frees any port id still claims, for a process that never got
+// to do it itself. A failure isn't worth failing remove over: the next
+// portpool.Claim drops the claim anyway.
+func releasePort(id string) {
+	if err := portpool.Release(id); err != nil {
+		log.Printf("release claimed port of torrent %s: %v", id, err)
+	}
 }
 
 // DescribeRemove renders a RemoveTorrent result as a single user-facing
