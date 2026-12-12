@@ -39,6 +39,13 @@ const shutdownCloseTimeout = 3 * time.Second
 // than a hard kill. It returns once the torrent either completes or is
 // paused.
 func Run(id string) error {
+	// Registered before anything else: `pause` can arrive the moment the
+	// process is spawned, and an unhandled SIGTERM kills it without running
+	// any deferred cleanup, which leaves the status "crashed" and the port
+	// claimed.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
+
 	// Acquire the per-torrent lock before touching anything else: it's what
 	// stops two processes from ever downloading into the same save path
 	// concurrently (see process.AcquireLock for why this, not just the
@@ -136,11 +143,27 @@ func Run(id string) error {
 	if err != nil {
 		return fmt.Errorf("add torrent: %w", err)
 	}
+	recordPaused := func() error {
+		tc.Status = store.StatusPaused
+		tc.PID = 0
+		tc.PortEphemeral = false // the port claim, if any, is about to be released
+		if err := store.SaveTorrentConfig(tc); err != nil {
+			return fmt.Errorf("record paused status: %w", err)
+		}
+		return nil
+	}
+
 	// Bounded: a magnet whose swarm never turns up the metadata must not
 	// hang this process forever (see MetadataTimeout).
-	infoCtx, cancel := context.WithTimeout(context.Background(), MetadataTimeout)
+	infoCtx, cancel := context.WithTimeout(ctx, MetadataTimeout)
 	err = waitForInfo(infoCtx, t)
 	cancel()
+	// Paused during startup. state.json is left alone: nothing has been
+	// downloaded by this process, so the previous run's progress stands.
+	if ctx.Err() != nil {
+		closeClientWithTimeout(client, shutdownCloseTimeout)
+		return recordPaused()
+	}
 	if err != nil {
 		return fmt.Errorf("resolve torrent metadata: %w", err)
 	}
@@ -151,10 +174,6 @@ func Run(id string) error {
 	if err := store.SaveTorrentConfig(tc); err != nil {
 		return fmt.Errorf("record running status: %w", err)
 	}
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGTERM)
-	defer signal.Stop(sigCh)
 
 	downloadDone := make(chan struct{})
 	go func() {
@@ -197,7 +216,7 @@ func Run(id string) error {
 			}
 			return nil
 
-		case <-sigCh:
+		case <-ctx.Done():
 			// SIGTERM means "pause" whether it came from `tocli pause` or
 			// the system shutting down -- the two are indistinguishable
 			// here, and the correct response is the same either way: stop
@@ -210,11 +229,8 @@ func Run(id string) error {
 			// verified, independent of a clean shutdown).
 			closeClientWithTimeout(client, shutdownCloseTimeout)
 			writeState()
-			tc.Status = store.StatusPaused
-			tc.PID = 0
-			tc.PortEphemeral = false // the port claim, if any, is about to be released below
-			if err := store.SaveTorrentConfig(tc); err != nil {
-				return fmt.Errorf("record paused status: %w", err)
+			if err := recordPaused(); err != nil {
+				return err
 			}
 			if err := release(); err != nil { // see downloadDone case above
 				log.Printf("release lock: %v", err)
