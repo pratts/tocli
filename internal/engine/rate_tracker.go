@@ -8,9 +8,13 @@ import (
 	"github.com/pratts/tocli/internal/store"
 )
 
-// rateTracker computes an instantaneous download rate by diffing
-// Torrent.BytesCompleted() between snapshots, since the library doesn't
-// expose a ready-made bytes-per-second figure.
+// rateTracker computes an instantaneous download rate by diffing the bytes
+// received from peers between snapshots, since the library doesn't expose a
+// ready-made bytes-per-second figure.
+//
+// Torrent.BytesCompleted() can't be used for this: it also counts pieces
+// left over from earlier runs, including ones verified after the tracker is
+// created, none of which were downloaded just now.
 type rateTracker struct {
 	t         *torrent.Torrent
 	lastBytes int64
@@ -24,12 +28,15 @@ func newRateTracker(t *torrent.Torrent) *rateTracker {
 func (r *rateTracker) snapshot() *store.State {
 	now := time.Now()
 	completed := r.t.BytesCompleted()
+	stats := r.t.Stats()
+	// Counts from zero for each run, matching lastBytes.
+	received := stats.BytesReadUsefulData.Int64()
 
 	var bps float64
 	if elapsed := now.Sub(r.lastTime).Seconds(); elapsed > 0 {
-		bps = float64(completed-r.lastBytes) / elapsed
+		bps = float64(received-r.lastBytes) / elapsed
 	}
-	r.lastBytes = completed
+	r.lastBytes = received
 	r.lastTime = now
 
 	total := r.t.Length()
@@ -38,7 +45,6 @@ func (r *rateTracker) snapshot() *store.State {
 		percent = float64(completed) / float64(total) * 100
 	}
 
-	stats := r.t.Stats()
 	return &store.State{
 		Percent:         percent,
 		DownloadedBytes: completed,
