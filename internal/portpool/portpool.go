@@ -15,7 +15,9 @@
 package portpool
 
 import (
+	"errors"
 	"fmt"
+	"os"
 
 	"github.com/pratts/tocli/internal/config"
 	"github.com/pratts/tocli/internal/process"
@@ -49,6 +51,15 @@ func Claim(id string, cfg config.Config) (port int, ephemeral bool, err error) {
 	}
 	defer release()
 
+	// A panic, kill -9 or reboot skips the holder's Release, so drop claims
+	// nobody is using any more. That includes an earlier claim of id's own:
+	// a torrent only ever holds one port.
+	for p, heldBy := range reg.Ports {
+		if heldBy == id || !isRunning(heldBy) {
+			delete(reg.Ports, p)
+		}
+	}
+
 	for p := cfg.PortRangeStart; p <= cfg.PortRangeEnd; p++ {
 		if _, taken := reg.Ports[p]; taken {
 			continue
@@ -62,6 +73,53 @@ func Claim(id string, cfg config.Config) (port int, ephemeral bool, err error) {
 	// Every port in the configured range is already claimed by another
 	// running torrent -- the caller falls back to an OS-assigned port.
 	return 0, true, nil
+}
+
+// isRunning reports whether a process still holds id's per-torrent lock.
+// The kernel drops that lock however the process dies, which makes it a
+// firmer signal than the recorded pid. Only call it with the registry lock
+// held: see LockTorrent.
+func isRunning(id string) bool {
+	dir, err := store.TorrentDir(id)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	lockPath, err := store.LockPath(id)
+	if err != nil {
+		return false
+	}
+	release, err := process.AcquireLock(lockPath)
+	if err != nil {
+		// Held, or unknowable: keeping a claim is the safe mistake.
+		return true
+	}
+	release()
+	return false
+}
+
+// LockTorrent takes the per-torrent lock at lockPath, like
+// process.AcquireLock. Claim briefly takes other torrents' locks to see
+// whether they're running, always under the registry lock, so a lock that
+// looks held is tried once more under the registry lock before believing it.
+func LockTorrent(lockPath string) (release func() error, err error) {
+	release, err = process.AcquireLock(lockPath)
+	if !errors.Is(err, process.ErrLockHeld) {
+		return release, err
+	}
+
+	registryLock, err := store.PortRegistryLockPath()
+	if err != nil {
+		return nil, err
+	}
+	unlockRegistry, err := process.AcquireLockBlocking(registryLock)
+	if err != nil {
+		return nil, fmt.Errorf("lock port registry: %w", err)
+	}
+	defer unlockRegistry()
+	return process.AcquireLock(lockPath)
 }
 
 // Release frees id's claimed port, if any, so a subsequently-started

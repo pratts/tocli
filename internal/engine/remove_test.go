@@ -169,3 +169,31 @@ func TestRemoveTorrent_DataRemovalFailureStillRemovesTrackingEntry(t *testing.T)
 		t.Fatal("expected the tracking entry to still be removed despite the data-removal failure")
 	}
 }
+
+// remove frees a claim left behind by a process that died without doing so.
+func TestRemoveTorrent_FreesPortClaim(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	id := "leaked001a"
+	if err := store.InitTorrentDir(id); err != nil {
+		t.Fatalf("init torrent dir: %v", err)
+	}
+	tc := &store.TorrentConfig{ID: id, Name: "leaked", Status: store.StatusCrashed}
+	if err := store.SaveTorrentConfig(tc); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	if err := store.SavePortRegistry(&store.PortRegistry{Ports: map[int]string{42000: id}}); err != nil {
+		t.Fatalf("save registry: %v", err)
+	}
+
+	if _, err := RemoveTorrent(id, false); err != nil {
+		t.Fatalf("RemoveTorrent: %v", err)
+	}
+
+	reg, err := store.LoadPortRegistry()
+	if err != nil {
+		t.Fatalf("load registry: %v", err)
+	}
+	if len(reg.Ports) != 0 {
+		t.Fatalf("port claims left behind: %v", reg.Ports)
+	}
+}
