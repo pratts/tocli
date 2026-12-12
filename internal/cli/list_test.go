@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -53,12 +54,27 @@ func TestList_SelfCorrectsCrashedStatus(t *testing.T) {
 		t.Fatalf("stand-in process %d still alive after kill", pid)
 	}
 
+	logPath, err := store.LogPath(id)
+	if err != nil {
+		t.Fatalf("log path: %v", err)
+	}
+	if err := os.WriteFile(logPath, []byte("panic: boom\n\ngoroutine 1 [running]:\n"), 0o644); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+
 	root := NewRootCmd("test")
 	root.SetArgs([]string{"list"})
 	root.SetOut(new(bytes.Buffer))
-	root.SetErr(new(bytes.Buffer))
+	stderr := new(bytes.Buffer)
+	root.SetErr(stderr)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("run list: %v", err)
+	}
+
+	for _, want := range []string{"panic: boom", logPath} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("list stderr = %q, want it to contain %q", stderr.String(), want)
+		}
 	}
 
 	got, err := store.LoadTorrentConfig(id)

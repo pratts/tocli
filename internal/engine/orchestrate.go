@@ -115,6 +115,10 @@ func SpawnAndTrack(tc *store.TorrentConfig) error {
 		return err
 	}
 
+	if err := store.MarkRunStart(tc.ID); err != nil {
+		return fmt.Errorf("mark start of run in log: %w", err)
+	}
+
 	pid, err := process.SpawnDetached(exe, []string{"__run", tc.ID}, logPath)
 	if err != nil {
 		return fmt.Errorf("spawn background process: %w", err)
