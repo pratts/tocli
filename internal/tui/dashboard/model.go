@@ -17,6 +17,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/pratts/tocli/internal/engine"
 	"github.com/pratts/tocli/internal/humanize"
@@ -50,6 +51,9 @@ type rowData struct {
 	// torrent is running on an OS-assigned fallback port because the
 	// configured port range was exhausted.
 	PortEphemeral bool
+	// CrashReason and LogPath are set only for crashed torrents.
+	CrashReason string
+	LogPath     string
 }
 
 // Model is the dashboard's tea.Model.
@@ -81,7 +85,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.table.SetColumns(columnsForWidth(msg.Width))
 		m.table.SetWidth(msg.Width)
-		m.table.SetHeight(msg.Height - 6)
+		// Leaves room for the title, footer and crashDetail.
+		m.table.SetHeight(msg.Height - 8)
 		return m, nil
 
 	case tickMsg:
@@ -148,6 +153,7 @@ func (m Model) View() string {
 	b.WriteString("\n")
 	b.WriteString(m.table.View())
 	b.WriteString("\n")
+	b.WriteString(m.crashDetail())
 	b.WriteString(m.footer())
 	return b.String()
 }
@@ -158,6 +164,27 @@ func (m Model) selectedRow() *rowData {
 		return nil
 	}
 	return &m.rows[i]
+}
+
+// crashDetail explains the selected row's crash, one line each for the
+// reason and the log path; empty for any other status.
+func (m Model) crashDetail() string {
+	row := m.selectedRow()
+	if row == nil || row.LogPath == "" {
+		return ""
+	}
+	reason := row.CrashReason
+	if reason == "" {
+		reason = "no error logged"
+	}
+	// Truncated rather than wrapped, so it can't push the footer off screen.
+	fit := func(s lipgloss.Style, text string) string {
+		if m.width > 0 {
+			s = s.MaxWidth(m.width)
+		}
+		return s.Render(text)
+	}
+	return fit(tui.ErrorStyle, "  crashed: "+reason) + "\n" + fit(tui.SubtleStyle, "  log: "+row.LogPath) + "\n"
 }
 
 func (m Model) footer() string {
@@ -292,11 +319,16 @@ func loadRows() []rowData {
 			peers = fmt.Sprintf("%d/%d", st.ActivePeers, st.TotalPeers)
 		}
 
-		rows = append(rows, rowData{
+		row := rowData{
 			ID: tc.ID, Name: tc.Name, Status: tc.Status,
 			Percent: percent, Rate: rate, Peers: peers,
 			PortEphemeral: tc.PortEphemeral,
-		})
+		}
+		if tc.Status == store.StatusCrashed {
+			row.CrashReason = store.LastError(id)
+			row.LogPath, _ = store.LogPath(id)
+		}
+		rows = append(rows, row)
 	}
 	return rows
 }
