@@ -16,6 +16,18 @@ type State struct {
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
+// ClearIfNotRunning zeroes the fields that describe live activity unless
+// status is running. state.json keeps the last snapshot after the process
+// is gone: its progress still holds, its rate and peers don't.
+func (s *State) ClearIfNotRunning(status Status) {
+	if status == StatusRunning {
+		return
+	}
+	s.DownloadRateBps = 0
+	s.ActivePeers = 0
+	s.TotalPeers = 0
+}
+
 func LoadState(id string) (*State, error) {
 	path, err := StatePath(id)
 	if err != nil {
