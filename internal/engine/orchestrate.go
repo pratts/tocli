@@ -10,6 +10,7 @@ import (
 	"github.com/anacrolix/torrent/metainfo"
 
 	"github.com/pratts/tocli/internal/config"
+	"github.com/pratts/tocli/internal/portpool"
 	"github.com/pratts/tocli/internal/process"
 	"github.com/pratts/tocli/internal/store"
 )
@@ -329,6 +330,13 @@ func RemoveTorrent(id string, withData bool) (RemoveOutcome, error) {
 		return outcome, fmt.Errorf("remove torrent directory: %w", err)
 	}
 
+	// Hand the torrent's port back to the pool (#40): the downloading
+	// process only releases it on its way out, and an entry can be removed
+	// after a crash or a kill -9 that never got that far.
+	if err := portpool.Release(id); err != nil {
+		return outcome, fmt.Errorf("release port claim for torrent %s: %w", id, err)
+	}
+
 	if outcome.DataRemoveErr != nil {
 		return outcome, outcome.DataRemoveErr
 	}
@@ -377,6 +385,11 @@ func removeWithUnreadableConfig(id string) (RemoveOutcome, error) {
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return outcome, fmt.Errorf("remove torrent directory: %w", err)
+	}
+	// Same as the normal path above: nothing is tracked any more, so its
+	// port claim must not outlive it.
+	if err := portpool.Release(id); err != nil {
+		return outcome, fmt.Errorf("release port claim for torrent %s: %w", id, err)
 	}
 	return outcome, nil
 }

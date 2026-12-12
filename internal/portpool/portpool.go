@@ -91,6 +91,41 @@ func Release(id string) error {
 	return nil
 }
 
+// Reclaim frees every claim whose torrent is no longer running, as
+// reported by isLive, and returns how many it freed.
+//
+// A claim is normally released by the downloading process itself on its way
+// out, but a panic in a library goroutine, `kill -9`, an OOM kill or a
+// reboot skips that. Without this, each such death removes one port from
+// the range for good (see #40), and torrents eventually fall back to
+// ephemeral ports. Callers pass their own liveness check -- portpool has no
+// business reading config.json -- and a claim is kept when that check
+// cannot tell, since freeing a port a live torrent is listening on would be
+// worse than leaving a stale one for one more start.
+func Reclaim(isLive func(id string) bool) (int, error) {
+	release, reg, err := lockAndLoadRegistry()
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+
+	released := 0
+	for p, heldBy := range reg.Ports {
+		if isLive(heldBy) {
+			continue
+		}
+		delete(reg.Ports, p)
+		released++
+	}
+	if released == 0 {
+		return 0, nil
+	}
+	if err := store.SavePortRegistry(reg); err != nil {
+		return 0, fmt.Errorf("save port registry: %w", err)
+	}
+	return released, nil
+}
+
 // lockAndLoadRegistry acquires the registry's lock (waiting for it, not
 // failing on contention -- see process.AcquireLockBlocking) and loads its
 // current contents. Callers must call the returned release once done,

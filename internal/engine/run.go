@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -89,6 +90,12 @@ func Run(id string) error {
 	// inbound listener never collides with another concurrently-running
 	// torrent's -- see internal/portpool's package doc for why this needs
 	// filesystem coordination rather than in-memory state.
+	// Hand back any claim left behind by a torrent that is no longer
+	// running -- a panic in a library goroutine, kill -9, an OOM kill or a
+	// reboot skips the deferred Release below, and without this each such
+	// death shrinks the usable range for good (#40).
+	reclaimStalePortClaims()
+
 	claimedPort, ephemeral, err := portpool.Claim(id, *globalCfg)
 	if err != nil {
 		return fmt.Errorf("claim listen port: %w", err)
@@ -222,6 +229,53 @@ func Run(id string) error {
 			return nil
 		}
 	}
+}
+
+// reclaimStalePortClaims frees every port claim whose torrent is no longer
+// running (see internal/portpool.Reclaim). Failures are logged rather than
+// returned: a stale claim costs one port out of the range, while refusing to
+// start a healthy torrent over it would cost the user the download.
+func reclaimStalePortClaims() {
+	if _, err := portpool.Reclaim(portClaimIsLive); err != nil {
+		log.Printf("reclaim stale port claims: %v", err)
+	}
+}
+
+// portClaimIsLive reports whether the torrent holding a claim may still be
+// using it. The per-torrent lock is checked first, because it is the only
+// signal that is already true while a torrent is still starting: a process
+// claims its port before it records status "running", so a status check
+// alone would treat a sibling that is halfway through start-up as dead and
+// hand its port out twice. A held lock therefore counts as live; a free lock
+// plus a status that is not "running" (after reconciling a stale one) means
+// the claim outlived its torrent. When the config cannot be read or
+// reconciled, the claim is kept: freeing a port a live process is listening
+// on is worse than keeping a stale one for another start.
+func portClaimIsLive(id string) bool {
+	lockPath, err := store.LockPath(id)
+	if err != nil {
+		return true
+	}
+	release, err := process.AcquireLock(lockPath)
+	if err != nil {
+		if errors.Is(err, process.ErrLockHeld) {
+			return true
+		}
+		return true
+	}
+	if err := release(); err != nil {
+		log.Printf("release liveness probe for torrent %s: %v", id, err)
+		return true
+	}
+
+	tc, err := store.LoadTorrentConfig(id)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	if err := store.ReconcileLiveness(tc); err != nil {
+		return true
+	}
+	return tc.Status == store.StatusRunning
 }
 
 // recordLockFailure runs when this process couldn't acquire the per-torrent
