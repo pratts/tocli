@@ -76,6 +76,7 @@ func loadListEntries() ([]listEntry, error) {
 
 		e := listEntry{ID: tc.ID, Name: tc.Name, Status: string(tc.Status), PortEphemeral: tc.PortEphemeral}
 		if st, err := store.LoadState(id); err == nil {
+			st.ClearIfNotRunning(tc.Status)
 			e.Percent = st.Percent
 			e.DownloadRateBps = st.DownloadRateBps
 			e.ActivePeers = st.ActivePeers
@@ -129,6 +130,9 @@ func runListTable(cmd *cobra.Command) error {
 		percent := fmt.Sprintf("%.1f%%", e.Percent)
 		rate := humanize.Rate(e.DownloadRateBps)
 		peers := fmt.Sprintf("%d/%d", e.ActivePeers, e.TotalPeers)
+		if e.Status != string(store.StatusRunning) {
+			rate, peers = "-", "-"
+		}
 		status := e.Status
 		if e.PortEphemeral {
 			// Visible here, not just logged to log.txt: an unreachable

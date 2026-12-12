@@ -315,8 +315,10 @@ func loadRows() []rowData {
 		percent, rate, peers := "-", "-", "-"
 		if st, err := store.LoadState(id); err == nil {
 			percent = fmt.Sprintf("%.1f%%", st.Percent)
-			rate = humanize.Rate(st.DownloadRateBps)
-			peers = fmt.Sprintf("%d/%d", st.ActivePeers, st.TotalPeers)
+			if tc.Status == store.StatusRunning {
+				rate = humanize.Rate(st.DownloadRateBps)
+				peers = fmt.Sprintf("%d/%d", st.ActivePeers, st.TotalPeers)
+			}
 		}
 
 		row := rowData{
